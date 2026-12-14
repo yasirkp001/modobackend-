@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+node_modules/
+uploads/
+logs/
+*.log
+*.pem
+*.key
+.DS_Store
+tmp/
+coverage/

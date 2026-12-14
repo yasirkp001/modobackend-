@@ -1,6 +1,6 @@
 import express from 'express';
 import { getDB } from '../db.js';
-import storage from '../storage.js';
+import { sessions } from '../storage.js';
 import authenticateSession from '../middleware/auth.js';
 
 const router = express.Router();
@@ -37,27 +37,26 @@ router.get('/storage', async (req, res) => {
   }
 });
 
-function accountSessions(current, revokeOthers = false) {
-  const sessions = [];
-  const now = new Date();
-  for (const [token, session] of storage.sessions) {
-    if (session.adminEmail !== current.adminEmail) continue;
-    const isCurrent = session === current;
-    if (session.expiresAt <= now || (revokeOthers && !isCurrent)) {
-      storage.sessions.delete(token);
-      continue;
+async function accountSessions(req, res, next) {
+  try {
+    const current = req.session;
+    const filter = { adminEmail: current.adminEmail, version: current.version };
+    if (req.method === 'DELETE') {
+      await sessions().deleteMany({ ...filter, _id: { $ne: current._id } });
     }
-    sessions.push({ isCurrent, createdAt: session.createdAt, expiresAt: session.expiresAt });
+    const active = await sessions().find({ ...filter, expiresAt: { $gt: new Date() } }).toArray();
+    res.json({
+      email: current.adminEmail,
+      sessions: active.map(({ _id, createdAt, expiresAt }) => ({
+        isCurrent: _id === current._id, createdAt, expiresAt,
+      })),
+    });
+  } catch (error) {
+    next(error);
   }
-  return { email: current.adminEmail, sessions };
 }
 
-router.get('/sessions', (req, res) => {
-  res.json(accountSessions(req.session));
-});
-
-router.delete('/sessions/others', (req, res) => {
-  res.json(accountSessions(req.session, true));
-});
+router.get('/sessions', accountSessions);
+router.delete('/sessions/others', accountSessions);
 
 export default router;

@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import multer from 'multer';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { promises as fs } from 'fs';
@@ -20,7 +21,8 @@ const app = express();
 const uploadDir = join(__dirname, '../../frontend/public/uploads');
 
 // Ensure upload directory exists
-await fs.mkdir(uploadDir, { recursive: true });
+const hosted = process.env.VERCEL === '1';
+if (!hosted) await fs.mkdir(uploadDir, { recursive: true });
 
 const multerStorage = multer.diskStorage({
   destination: function (req, file, cb) {
@@ -34,7 +36,7 @@ const multerStorage = multer.diskStorage({
 });
 
 const upload = multer({
-  storage: multerStorage,
+  storage: hosted ? multer.memoryStorage() : multerStorage,
   limits: {
     fileSize: 5 * 1024 * 1024 // 5MB limit
   },
@@ -80,7 +82,19 @@ import collectionRoutes from './routes/collections.js';
 import authenticateSession from './middleware/auth.js';
 
 // Image upload endpoint
-app.post('/api/upload', authenticateSession, upload.single('image'), (req, res) => {
+if (hosted) {
+  app.get(['/uploads/:name', '/images/uploads/:name'], async (req, res, next) => {
+    try {
+      const file = await getDB().collection('uploaded_images').findOne({ _id: req.params.name });
+      if (!file) return res.sendStatus(404);
+      res.set('X-Content-Type-Options', 'nosniff').type(file.mime).send(file.data.buffer);
+    } catch (error) {
+      next(error);
+    }
+  });
+}
+
+app.post('/api/upload', authenticateSession, upload.single('image'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({
@@ -89,6 +103,16 @@ app.post('/api/upload', authenticateSession, upload.single('image'), (req, res) 
       });
     }
 
+    if (hosted) {
+      const mime = req.file.mimetype;
+      if (!/^image\/(jpeg|png|webp|gif|avif)$/.test(mime)) {
+        return res.status(400).json({ error: 'Unsupported image type' });
+      }
+      req.file.filename = randomUUID() + '.' + mime.split('/')[1];
+      await getDB().collection('uploaded_images').insertOne({
+        _id: req.file.filename, mime, data: req.file.buffer,
+      });
+    }
     // Return the URL path to the uploaded image
     const imageUrl = `/uploads/${req.file.filename}`;
     
@@ -151,18 +175,13 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start server
-const PORT = process.env.PORT || 5001;
-
-// An empty featured collection list is a valid admin choice.
-try {
-  await connectDB();
-  app.listen(PORT, () => {
-    console.log(`Server running on http://localhost:${PORT}`);
-  });
-} catch (err) {
-  console.error('Failed to start server:', err);
-  process.exit(1);
+await connectDB();
+for (const name of ['admin_sessions', 'admin_login_limits']) {
+  await getDB().collection(name).createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+}
+if (!hosted) {
+  const port = process.env.PORT || 5001;
+  app.listen(port, () => console.log('Server running on port', port));
 }
 
 export default app;

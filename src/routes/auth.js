@@ -1,5 +1,6 @@
 import express from 'express';
-import storage, { generateId } from '../storage.js';
+import { getDB } from '../db.js';
+import { generateId, sessions, tokenId } from '../storage.js';
 import authenticateSession from '../middleware/auth.js';
 
 import { readAdmin, matchesPassword, saveAdmin } from '../adminAccount.js';
@@ -16,14 +17,28 @@ router.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required' });
   }
   try {
+    const ip = process.env.VERCEL === '1' ? req.get('x-real-ip') || req.ip : req.ip;
+    const attempts = getDB().collection('admin_login_limits');
+    const windowMs = 5 * 60 * 1000;
+    const bucket = Math.floor(Date.now() / windowMs);
+    const key = tokenId(ip + ':' + bucket);
+    const limit = await attempts.findOneAndUpdate(
+      { _id: key },
+      { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 1) * windowMs) } },
+      { upsert: true, returnDocument: 'after' }
+    );
+    if (limit.count > 10) {
+      return res.status(429).json({ error: 'Too many sign-in attempts. Try again in five minutes.' });
+    }
     const account = await readAdmin();
     if (email.trim().toLowerCase() !== account.email || !await matchesPassword(account, password)) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
+    await attempts.deleteOne({ _id: key });
     const token = generateId();
     const now = new Date();
-    storage.sessions.set(token, {
-      token,
+    await sessions().insertOne({
+      _id: tokenId(token),
       adminEmail: account.email,
       version: account.version,
       createdAt: now,
@@ -55,9 +70,8 @@ router.put('/credentials', authenticateSession, async (req, res) => {
     if (!await saveAdmin(account, address, newPassword ?? currentPassword)) {
       return res.status(409).json({ error: 'Login details changed in another session. Sign in again.' });
     }
-    for (const [token, session] of storage.sessions) {
-      if (session.version === account.version) storage.sessions.delete(token);
-    }
+    // The version check already invalidated older sessions.
+    await sessions().deleteMany({ version: account.version }).catch(() => {});
     res.json({ success: true });
   } catch {
     res.status(503).json({ error: 'Could not confirm the change. Check your login details before retrying.' });
@@ -68,12 +82,12 @@ router.put('/credentials', authenticateSession, async (req, res) => {
  * POST /api/auth/logout
  * Logs out the authenticated admin by deleting their session
  */
-router.post('/logout', authenticateSession, (req, res) => {
-  // Get token from session attached by middleware
-  const token = req.session.token;
-
-  // Delete session from storage
-  storage.sessions.delete(token);
+router.post('/logout', authenticateSession, async (req, res, next) => {
+  try {
+    await sessions().deleteOne({ _id: req.session._id });
+  } catch (err) {
+    return next(err);
+  }
 
   // Return success response
   res.json({

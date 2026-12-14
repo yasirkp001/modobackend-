@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 
-// Lightweight in-memory state (data entities live in MongoDB now)
+import { getDB } from './db.js';
+
+export const sessions = () => getDB().collection('admin_sessions');
+export const tokenId = token => crypto.createHash('sha256').update(token).digest('hex');
+
 const storage = {
-  // Admin login sessions (in-memory by design; re-login after restart)
-  sessions: new Map(),
   admin: {
     email: process.env.ADMIN_EMAIL,
     password: process.env.ADMIN_PASSWORD

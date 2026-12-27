@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "nodemon",
     "dev:watch": "node --watch src/server.js",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "build": "echo 'Backend build'"
   },
   "dependencies": {
     "cors": "^2.8.5",

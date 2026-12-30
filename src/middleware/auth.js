@@ -1,8 +1,11 @@
+import { cookieName, adminRequest } from '../security.js';
 import { readAdmin } from '../adminAccount.js';
 import { sessions, tokenId } from '../storage.js';
 
-export default async function authenticateSession(req, res, next) {
-  const token = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
+export default [adminRequest, async function authenticateSession(req, res, next) {
+  const prefix = cookieName + '=';
+  const token = (req.headers.cookie || '').split(';').map(v => v.trim())
+    .find(v => v.startsWith(prefix))?.slice(prefix.length);
   if (!token) return res.status(401).json({ error: 'Authentication required' });
   try {
     const session = await sessions().findOne({ _id: tokenId(token), expiresAt: { $gt: new Date() } });
@@ -18,4 +21,4 @@ export default async function authenticateSession(req, res, next) {
   }
   res.set('Cache-Control', 'no-store');
   next();
-}
+}];

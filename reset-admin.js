@@ -1,35 +1,18 @@
-import { connectDB, getDB } from './src/db.js';
-import 'dotenv/config';
+// Explicit local recovery only. Never delete the account or print passwords.
+import { connectDB } from './src/db.js';
+import { readAdmin, saveAdmin } from './src/adminAccount.js';
+import { sessions } from './src/storage.js';
+import { email } from './src/middleware/validate.js';
 
-async function resetAdmin() {
-  try {
-    console.log('🔄 Connecting to MongoDB...');
-    await connectDB();
-    
-    const db = getDB();
-    
-    // Delete the admin user document
-    const result = await db.collection('users').deleteOne({ _id: 'store-admin' });
-    
-    if (result.deletedCount > 0) {
-      console.log('✅ Admin account deleted from database');
-      console.log('📝 The system will now use credentials from .env file:');
-      console.log(`   Email: ${process.env.ADMIN_EMAIL}`);
-      console.log(`   Password: ${process.env.ADMIN_PASSWORD}`);
-    } else {
-      console.log('ℹ️  No admin account found in database (already using .env)');
-    }
-    
-    // Delete all admin sessions to force re-login
-    const sessionsResult = await db.collection('admin_sessions').deleteMany({});
-    console.log(`🗑️  Deleted ${sessionsResult.deletedCount} admin session(s)`);
-    
-    console.log('✅ Admin reset complete! You can now login with the .env credentials.');
-    process.exit(0);
-  } catch (error) {
-    console.error('❌ Error resetting admin:', error.message);
-    process.exit(1);
-  }
+const password = process.env.MODO_RESET_PASSWORD;
+if (process.env.VERCEL || !password || password.trim().length < 15 || password.length > 128) {
+  throw new Error('Run locally with a new 15–128 character MODO_RESET_PASSWORD.');
 }
-
-resetAdmin();
+await connectDB();
+const account = await readAdmin();
+if (!email(account.email) || !await saveAdmin(account, account.email, password)) {
+  throw new Error('Check the admin account before retrying.');
+}
+await sessions().deleteMany({ version: { $lte: account.version } });
+console.log('Admin password updated. Previous sessions revoked.');
+process.exit(0);

@@ -1,3 +1,4 @@
+import { collectionFields } from '../middleware/validate.js';
 import express from 'express';
 import { ObjectId } from 'mongodb';
 import { collections, withId, withIdMany } from '../db.js';
@@ -14,7 +15,7 @@ router.get('/', async (req, res) => {
     const items = await collections.collections().find().sort({ order: 1, createdAt: 1 }).toArray();
     res.json({ success: true, collections: withIdMany(items) });
   } catch (err) {
-    console.error('GET /collections error:', err);
+    console.error('GET /collections error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to fetch collections' });
   }
 });
@@ -23,7 +24,7 @@ router.get('/', async (req, res) => {
  * POST /api/collections
  * Create a new collection (requires authentication)
  */
-router.post('/', authenticateSession, async (req, res) => {
+router.post('/', authenticateSession, collectionFields, async (req, res) => {
   try {
     const { title, subtitle, image, category } = req.body;
 
@@ -43,7 +44,7 @@ router.post('/', authenticateSession, async (req, res) => {
 
     res.json({ success: true, collection: withId(newCollection) });
   } catch (err) {
-    console.error('POST /collections error:', err);
+    console.error('POST /collections error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to create collection' });
   }
 });
@@ -52,7 +53,7 @@ router.post('/', authenticateSession, async (req, res) => {
  * PUT /api/collections/:id
  * Update a collection (requires authentication)
  */
-router.put('/:id', authenticateSession, async (req, res) => {
+router.put('/:id', authenticateSession, collectionFields, async (req, res) => {
   try {
     const { id } = req.params;
     const { _id, ...updates } = req.body;
@@ -72,7 +73,7 @@ router.put('/:id', authenticateSession, async (req, res) => {
 
     res.json({ success: true, collection: withId(updated) });
   } catch (err) {
-    console.error('PUT /collections/:id error:', err);
+    console.error('PUT /collections/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to update collection' });
   }
 });
@@ -96,7 +97,7 @@ router.delete('/:id', authenticateSession, async (req, res) => {
 
     res.json({ success: true, message: 'Collection deleted successfully' });
   } catch (err) {
-    console.error('DELETE /collections/:id error:', err);
+    console.error('DELETE /collections/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to delete collection' });
   }
 });

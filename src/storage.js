@@ -9,7 +9,6 @@ export const tokenId = token => crypto.createHash('sha256').update(token).digest
 const storage = {
   admin: {
     email: process.env.ADMIN_EMAIL,
-    password: process.env.ADMIN_PASSWORD
   }
 };
 

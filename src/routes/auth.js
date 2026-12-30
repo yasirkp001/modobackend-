@@ -1,5 +1,5 @@
 import express from 'express';
-import { getDB } from '../db.js';
+import { adminRequest, rateLimit, cookieName, cookieOptions } from '../security.js';
 import { generateId, sessions, tokenId } from '../storage.js';
 import authenticateSession from '../middleware/auth.js';
 
@@ -7,34 +7,21 @@ import { readAdmin, matchesPassword, saveAdmin } from '../adminAccount.js';
 
 const router = express.Router();
 
+
 /**
  * POST /api/auth/login
  * Authenticates admin credentials and creates a session
  */
-router.post('/login', async (req, res) => {
+router.post('/login', adminRequest, rateLimit('login', 10), async (req, res) => {
   const { email, password } = req.body ?? {};
-  if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
+  if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password || password.length > 128 || email.length > 254) {
     return res.status(400).json({ error: 'Email and password are required' });
   }
   try {
-    const ip = process.env.VERCEL === '1' ? req.get('x-real-ip') || req.ip : req.ip;
-    const attempts = getDB().collection('admin_login_limits');
-    const windowMs = 5 * 60 * 1000;
-    const bucket = Math.floor(Date.now() / windowMs);
-    const key = tokenId(ip + ':' + bucket);
-    const limit = await attempts.findOneAndUpdate(
-      { _id: key },
-      { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 1) * windowMs) } },
-      { upsert: true, returnDocument: 'after' }
-    );
-    if (limit.count > 10) {
-      return res.status(429).json({ error: 'Too many sign-in attempts. Try again in five minutes.' });
-    }
     const account = await readAdmin();
     if (email.trim().toLowerCase() !== account.email || !await matchesPassword(account, password)) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
-    await attempts.deleteOne({ _id: key });
     const token = generateId();
     const now = new Date();
     await sessions().insertOne({
@@ -44,24 +31,25 @@ router.post('/login', async (req, res) => {
       createdAt: now,
       expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
     });
-    res.set('Cache-Control', 'no-store').json({ success: true, token, adminEmail: account.email });
+    res.cookie(cookieName, token, { ...cookieOptions, maxAge: 86400000 });
+    res.json({ success: true, adminEmail: account.email });
   } catch {
     res.status(503).json({ error: 'Sign-in is temporarily unavailable.' });
   }
 });
 
-router.put('/credentials', authenticateSession, async (req, res) => {
+router.put('/credentials', authenticateSession, rateLimit('credentials', 5), async (req, res) => {
   const { currentPassword, newPassword, email } = req.body ?? {};
   const address = typeof email === 'string' ? email.trim().toLowerCase() : '';
   if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
     return res.status(400).json({ error: 'Enter a valid email address.' });
   }
-  if (newPassword !== undefined && (typeof newPassword !== 'string' || newPassword.trim().length < 10 || newPassword.length > 128)) {
-    return res.status(400).json({ error: 'Use 10 to 128 characters for the new password.' });
+  if (newPassword !== undefined && (typeof newPassword !== 'string' || newPassword.trim().length < 15 || newPassword.length > 128)) {
+    return res.status(400).json({ error: 'Use 15 to 128 characters for the new password.' });
   }
   try {
     const account = req.adminAccount;
-    if (!await matchesPassword(account, currentPassword)) {
+    if (typeof currentPassword !== "string" || currentPassword.length > 128 || !await matchesPassword(account, currentPassword)) {
       return res.status(403).json({ error: 'The current password is incorrect.' });
     }
     if (address === account.email && (!newPassword || newPassword === currentPassword)) {
@@ -72,6 +60,7 @@ router.put('/credentials', authenticateSession, async (req, res) => {
     }
     // The version check already invalidated older sessions.
     await sessions().deleteMany({ version: account.version }).catch(() => {});
+    res.clearCookie(cookieName, cookieOptions);
     res.json({ success: true });
   } catch {
     res.status(503).json({ error: 'Could not confirm the change. Check your login details before retrying.' });
@@ -89,7 +78,7 @@ router.post('/logout', authenticateSession, async (req, res, next) => {
     return next(err);
   }
 
-  // Return success response
+  res.clearCookie(cookieName, cookieOptions);
   res.json({
     success: true,
     message: 'Logged out successfully'

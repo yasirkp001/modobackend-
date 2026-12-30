@@ -14,7 +14,7 @@ export async function readAdmin() {
 
 export async function matchesPassword(account, password) {
   if (typeof password !== 'string' || !password) return false;
-  if (account.version === 0) return password === storage.admin.password;
+  if (account.version === 0) return false;
   const actual = await deriveKey(password, account.salt, 64);
   return timingSafeEqual(actual, Buffer.from(account.passwordHash, 'hex'));
 }

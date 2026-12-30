@@ -1,7 +1,7 @@
 import express from 'express';
 import { ObjectId } from 'mongodb';
 import { collections, withId, withIdMany } from '../db.js';
-import { formatOrderNumber } from '../storage.js';
+import { text, email } from '../middleware/validate.js';
 import authenticateSession from '../middleware/auth.js';
 
 const router = express.Router();
@@ -14,32 +14,30 @@ router.post('/', async (req, res) => {
   try {
     const { customerName, customerEmail, customerPhone, shippingAddress, items } = req.body;
 
-    if (!customerName || !customerEmail || !customerPhone || !shippingAddress || !items) {
-      return res.status(400).json({
-        success: false,
-        error: 'Missing required fields: customerName, customerEmail, customerPhone, shippingAddress, items'
-      });
+    if (!text(customerName, 120) || !email(customerEmail) || !text(customerPhone, 30) ||
+        !text(shippingAddress, 1000) || !Array.isArray(items) || items.length < 1 || items.length > 50 ||
+        items.some(i => !text(i?.productId, 24) || !ObjectId.isValid(i.productId) ||
+          !Number.isInteger(i.quantity) || i.quantity < 1 || i.quantity > 100)) {
+      return res.status(400).json({ error: 'Invalid order details.' });
     }
-
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'Items must be a non-empty array'
-      });
-    }
-
-    for (const item of items) {
-      if (!item.productId || !item.productName || !item.quantity || !item.price) {
-        return res.status(400).json({
-          success: false,
-          error: 'Each item must have: productId, productName, quantity, price'
-        });
+    const ids = items.map(i => new ObjectId(i.productId));
+    const products = await collections.products().find({ _id: { $in: ids } }).toArray();
+    const lines = [];
+    let totalMinor = 0;
+    for (const [index, id] of ids.entries()) {
+      const product = products.find(p => p._id.equals(id));
+      if (!product || product.inStock === false || !Number.isFinite(product.price) ||
+          product.price <= 0 || product.price > 100000000) {
+        return res.status(409).json({ error: 'Contact the store for availability and pricing.' });
       }
+      const { quantity } = items[index];
+      const minor = Math.round(product.price * 100);
+      if (!minor) return res.status(409).json({ error: 'Price unavailable.' });
+      totalMinor += quantity * minor;
+      lines.push({ productId: String(id), productName: product.name, quantity, price: minor / 100 });
     }
-
-    const existingCount = await collections.orders().countDocuments();
-    const orderNumber = formatOrderNumber(existingCount + 1);
-    const total = items.reduce((sum, item) => sum + (item.quantity * item.price), 0);
+    const orderNumber = 'ORD-' + new ObjectId().toHexString();
+    const total = totalMinor / 100;
 
     const newOrder = {
       orderNumber,
@@ -47,7 +45,7 @@ router.post('/', async (req, res) => {
       customerEmail,
       customerPhone,
       shippingAddress,
-      items,
+      items: lines,
       total,
       status: 'pending',
       createdAt: new Date().toISOString(),
@@ -58,7 +56,7 @@ router.post('/', async (req, res) => {
 
     res.json({ success: true, order: withId(newOrder) });
   } catch (err) {
-    console.error('POST /orders error:', err);
+    console.error('POST /orders error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to create order' });
   }
 });
@@ -72,7 +70,7 @@ router.get('/', authenticateSession, async (req, res) => {
     const docs = await collections.orders().find().sort({ createdAt: -1 }).toArray();
     res.json({ success: true, orders: withIdMany(docs) });
   } catch (err) {
-    console.error('GET /orders error:', err);
+    console.error('GET /orders error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to fetch orders' });
   }
 });
@@ -90,7 +88,7 @@ router.get('/:id', authenticateSession, async (req, res) => {
     }
     res.json({ success: true, order: withId(order) });
   } catch (err) {
-    console.error('GET /orders/:id error:', err);
+    console.error('GET /orders/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to fetch order' });
   }
 });
@@ -128,7 +126,7 @@ router.put('/:id/status', authenticateSession, async (req, res) => {
 
     res.json({ success: true, order: withId(updated) });
   } catch (err) {
-    console.error('PUT /orders/:id/status error:', err);
+    console.error('PUT /orders/:id/status error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to update order status' });
   }
 });

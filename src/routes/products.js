@@ -1,3 +1,4 @@
+import { productFields } from '../middleware/validate.js';
 import express from 'express';
 import { ObjectId } from 'mongodb';
 import { collections, withId, withIdMany } from '../db.js';
@@ -27,7 +28,7 @@ router.get('/', async (req, res) => {
     const docs = await collections.products().find().sort({ createdAt: -1 }).toArray();
     res.json({ success: true, products: withIdMany(docs) });
   } catch (err) {
-    console.error('GET /products error:', err);
+    console.error('GET /products error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to fetch products' });
   }
 });
@@ -36,7 +37,7 @@ router.get('/', async (req, res) => {
  * POST /api/products
  * Create a new product (requires authentication)
  */
-router.post('/', authenticateSession, async (req, res) => {
+router.post('/', authenticateSession, productFields, async (req, res) => {
   try {
     const error = validateProduct(req.body, true);
     if (error) return res.status(400).json({ success: false, error });
@@ -51,7 +52,7 @@ router.post('/', authenticateSession, async (req, res) => {
 
     res.json({ success: true, product: withId(newProduct) });
   } catch (err) {
-    console.error('POST /products error:', err);
+    console.error('POST /products error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to create product' });
   }
 });
@@ -77,7 +78,7 @@ router.get('/:id', async (req, res) => {
 
     res.json({ success: true, product: withId(product) });
   } catch (err) {
-    console.error('GET /products/:id error:', err);
+    console.error('GET /products/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to fetch product' });
   }
 });
@@ -103,7 +104,7 @@ router.delete('/:id', authenticateSession, async (req, res) => {
 
     res.json({ success: true, message: 'Product deleted successfully' });
   } catch (err) {
-    console.error('DELETE /products/:id error:', err);
+    console.error('DELETE /products/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to delete product' });
   }
 });
@@ -133,13 +134,13 @@ async function updateProduct(req, res) {
 
     res.json({ success: true, product: withId(result) });
   } catch (err) {
-    console.error('PUT /products/:id error:', err);
+    console.error('PUT /products/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to update product' });
   }
 }
 
-router.put('/:id', authenticateSession, updateProduct);
-router.patch('/:id', authenticateSession, updateProduct);
+router.put('/:id', authenticateSession, productFields, updateProduct);
+router.patch('/:id', authenticateSession, productFields, updateProduct);
 
 /**
  * Build a Mongo filter accepting either an ObjectId or a legacy string id

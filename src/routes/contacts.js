@@ -1,3 +1,4 @@
+import { fields, text, email as validEmail } from '../middleware/validate.js';
 import express from 'express';
 import { ObjectId } from 'mongodb';
 import { collections, withId, withIdMany } from '../db.js';
@@ -14,7 +15,7 @@ router.get('/', authenticateSession, async (req, res) => {
     const docs = await collections.contacts().find().sort({ createdAt: -1 }).toArray();
     res.json({ success: true, contacts: withIdMany(docs) });
   } catch (err) {
-    console.error('GET /contacts error:', err);
+    console.error('GET /contacts error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to fetch contacts' });
   }
 });
@@ -27,20 +28,13 @@ router.post('/', async (req, res) => {
   try {
     const { name, email, message } = req.body;
 
-    if (!name || !email || !message) {
-      return res.status(400).json({
-        error: 'Missing required fields',
-        details: 'name, email, and message are required'
-      });
+    const { phone = '' } = req.body;
+    if (!text(name, 120) || !validEmail(email) || !text(message, 5000) ||
+        typeof phone !== 'string' || !/^[0-9+ ()-]{0,30}$/.test(phone)) {
+      return res.status(400).json({ error: 'Invalid contact details.' });
     }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      return res.status(400).json({ error: 'Invalid email format' });
-    }
-
     const newContact = {
-      ...req.body,
+      name: name.trim(), email, phone, message,
       status: 'new',
       createdAt: new Date().toISOString(),
     };
@@ -50,7 +44,7 @@ router.post('/', async (req, res) => {
 
     res.json({ success: true, contact: withId(newContact) });
   } catch (err) {
-    console.error('POST /contacts error:', err);
+    console.error('POST /contacts error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to submit contact' });
   }
 });
@@ -71,7 +65,7 @@ router.delete('/:id', authenticateSession, async (req, res) => {
 
     res.json({ success: true, message: 'Contact deleted successfully' });
   } catch (err) {
-    console.error('DELETE /contacts/:id error:', err);
+    console.error('DELETE /contacts/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to delete contact' });
   }
 });
@@ -80,7 +74,7 @@ router.delete('/:id', authenticateSession, async (req, res) => {
  * PUT /api/contacts/:id
  * Update a contact (e.g. mark as read) (admin only)
  */
-router.put('/:id', authenticateSession, async (req, res) => {
+router.put('/:id', authenticateSession, fields({ status: s => ['new','read','replied'].includes(s) }), async (req, res) => {
   try {
     const { id } = req.params;
     const { _id, ...updates } = req.body;
@@ -97,7 +91,7 @@ router.put('/:id', authenticateSession, async (req, res) => {
 
     res.json({ success: true, contact: withId(updated) });
   } catch (err) {
-    console.error('PUT /contacts/:id error:', err);
+    console.error('PUT /contacts/:id error:', err.name);
     res.status(500).json({ success: false, error: 'Failed to update contact' });
   }
 });

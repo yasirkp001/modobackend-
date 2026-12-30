@@ -1,4 +1,6 @@
 import express from 'express';
+import sharp from 'sharp';
+import { origins, rateLimit } from './security.js';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import multer from 'multer';
@@ -24,44 +26,43 @@ const uploadDir = join(__dirname, '../../frontend/public/uploads');
 const hosted = process.env.VERCEL === '1';
 if (!hosted) await fs.mkdir(uploadDir, { recursive: true });
 
-const multerStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, uploadDir);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const ext = file.originalname.split('.').pop();
-    cb(null, 'product-' + uniqueSuffix + '.' + ext);
-  }
-});
-
 const upload = multer({
-  storage: hosted ? multer.memoryStorage() : multerStorage,
-  limits: {
-    fileSize: 5 * 1024 * 1024 // 5MB limit
-  },
-  fileFilter: function (req, file, cb) {
-    // Accept images only
-    if (!file.mimetype.startsWith('image/')) {
-      return cb(new Error('Only image files are allowed!'), false);
-    }
-    cb(null, true);
-  }
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, fields: 0, files: 1, parts: 2 },
 });
 
-// Configure middleware
-app.use(cors({
-  origin: true,
-  credentials: true
-}));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  const origin = req.get('origin');
+  if (origin && !origins.includes(origin) && !['GET', 'HEAD'].includes(req.method)) {
+    return res.status(403).json({ error: 'Origin not allowed.' });
+  }
+  next();
+});
+app.use(cors({ origin: origins, credentials: true, allowedHeaders: ['Content-Type', 'X-Modo-Admin'] }));
+app.use(express.json({ limit: '48kb' }));
+app.use('/api', (req, res, next) => {
+  if (req.body == null) req.body = {};
+  if (Array.isArray(req.body) || typeof req.body !== 'object') {
+    return res.status(400).json({ error: 'Expected a JSON object.' });
+  }
+  next();
+});
+for (const path of ['contacts', 'orders', 'newsletter', 'reviews']) {
+  app.post('/api/' + path, rateLimit(path, 10));
+}
 
 // Serve frontend public images statically
 const frontendPublic = join(__dirname, '../../frontend/public');
-app.use('/images', express.static(frontendPublic));
+if (!hosted) app.use('/images', express.static(frontendPublic));
 // Also serve at root path so /Untitled-Design-1-.png works directly
-app.use(express.static(frontendPublic));
+if (!hosted) app.use(express.static(frontendPublic));
 
 // Health check endpoint
 app.get('/', (req, res) => {
@@ -86,7 +87,7 @@ if (hosted) {
   app.get(['/uploads/:name', '/images/uploads/:name'], async (req, res, next) => {
     try {
       const file = await getDB().collection('uploaded_images').findOne({ _id: req.params.name });
-      if (!file) return res.sendStatus(404);
+      if (!file || !/^image\/(png|jpeg|gif|webp|avif)$/.test(file.mime)) return res.sendStatus(404);
       res.set('X-Content-Type-Options', 'nosniff').type(file.mime).send(file.data.buffer);
     } catch (error) {
       next(error);
@@ -94,40 +95,30 @@ if (hosted) {
   });
 }
 
-app.post('/api/upload', authenticateSession, upload.single('image'), async (req, res) => {
+app.post('/api/upload', authenticateSession, rateLimit('uploads', 40), upload.single('image'), async (req, res, next) => {
+  if (!req.file) return res.status(400).json({ error: 'Image required.' });
+  let data;
   try {
-    if (!req.file) {
-      return res.status(400).json({
-        success: false,
-        error: 'No image file uploaded'
-      });
+    const image = sharp(req.file.buffer, { limitInputPixels: 25000000, failOn: 'error' });
+    const { format, pages } = await image.metadata();
+    if (!['jpeg','png','webp','gif','heif'].includes(format) || pages > 1) {
+      return res.status(415).json({ error: 'Choose a still photo.' });
     }
-
-    if (hosted) {
-      const mime = req.file.mimetype;
-      if (!/^image\/(jpeg|png|webp|gif|avif)$/.test(mime)) {
-        return res.status(400).json({ error: 'Unsupported image type' });
-      }
-      req.file.filename = randomUUID() + '.' + mime.split('/')[1];
-      await getDB().collection('uploaded_images').insertOne({
-        _id: req.file.filename, mime, data: req.file.buffer,
-      });
-    }
-    // Return the URL path to the uploaded image
-    const imageUrl = `/uploads/${req.file.filename}`;
-    
-    res.json({
-      success: true,
-      imageUrl: imageUrl,
-      filename: req.file.filename
-    });
-  } catch (error) {
-    console.error('Upload error:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to upload image'
-    });
+    data = await image.rotate().resize(2400, 2400, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 88 }).toBuffer();
+  } catch {
+    return res.status(415).json({ error: 'Choose a valid image up to 25 megapixels.' });
   }
+  if (data.length > 4000000) return res.status(413).json({ error: 'Choose a smaller image.' });
+  const filename = randomUUID() + '.webp';
+  try {
+    if (hosted) {
+      await getDB().collection('uploaded_images').insertOne({ _id: filename, mime: 'image/webp', data });
+    } else {
+      await fs.writeFile(join(uploadDir, filename), data, { flag: 'wx' });
+    }
+    res.json({ success: true, imageUrl: '/uploads/' + filename, filename });
+  } catch (error) { next(error); }
 });
 
 app.post('/api/newsletter', async (req, res, next) => {
@@ -164,15 +155,12 @@ app.use((req, res) => {
 
 // Error handler middleware
 app.use((err, req, res, next) => {
-  // Log error
-  console.error('Error:', err);
-
-  // Return JSON error response
-  const statusCode = err.statusCode || err.status || 500;
-  res.status(statusCode).json({
-    error: err.message || 'Internal Server Error',
-    ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
-  });
+  if (res.headersSent) return next(err);
+  const status = err.code === 'LIMIT_FILE_SIZE' || err.status === 413 ? 413
+    : err instanceof multer.MulterError || err.status === 400 ? 400 : 500;
+  console.error('Request error', status, err.name);
+  res.status(status).json({ error: status === 413 ? 'Request too large.' :
+    status === 400 ? 'Invalid request.' : 'Internal server error.' });
 });
 
 await connectDB();
